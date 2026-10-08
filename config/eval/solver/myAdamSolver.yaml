@@ -1,0 +1,12 @@
+_target_: myAdamSolver.MyAdamSolver
+model: ???
+n_steps: 30          # gradient steps per replan — matches CEM's iteration count
+batch_size: 25       # envs optimized per backward batch; null = all at once (memory!)
+num_samples: 10      # parallel candidates optimized per env; best final one is returned
+var_scale: 1.0       # init noise on all candidates except the first
+action_noise: 0.0    # extra noise injected after each GD step
+device: "cuda"
+seed: ${seed}
+# optimizer is Adam (set in the class); override lr from here if needed:
+# optimizer_kwargs:
+#   lr: 0.1

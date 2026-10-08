@@ -1,0 +1,43 @@
+_target_: hierarchicalSolver.HierarchicalSolver
+model: ???
+batch_size: 1
+device: "cuda"
+seed: ${seed}
+
+hierarchy_mode: "manual"
+planning_horizon: 10      # asserted == plan_config.horizon (pusht config side)
+
+tail_model: null          # unused here: assembled = 2x5 = 10 = horizon -> tail = 0
+levels:
+  - name: coarse5
+    strategy: adam
+    model: /DATA/aydt/stable-wm/models/20261004_fxc5-5fs5/checkpoints/weights_epoch_10.pt
+    p_h: 5
+    plan_blocks: 10
+    n_subgoals: 1
+    num_samples: 5      # GD candidates — fine for the smoke test
+    n_steps: 30         # gradient steps
+    var_scale: 1.0      # init noise on candidates 1..4
+  - name: fine1
+    strategy: cem
+    model: null
+    p_h: 1
+    plan_blocks: 5        # == spacing (10/2); assembled = 2x5 = 10
+    n_subgoals: 2
+    num_samples: 300
+    n_steps: 30
+    topk: 30
+    var_scale: 1.0
+
+conditioning: "obs"       # required — the two levels use different models
+tail_mode: "cem"
+prediction_horizon: 1
+
+num_samples: 300
+n_steps: 30
+topk: 30
+var_scale: 1.0
+fine_num_samples: 128
+fine_n_steps: 10
+fine_topk: 16
+fine_var_scale: 1.0

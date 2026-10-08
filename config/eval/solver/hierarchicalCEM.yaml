@@ -1,0 +1,46 @@
+_target_: hierarchicalCEM.HierarchicalCEM
+model: ???
+batch_size: 1
+device: "cuda"
+seed: ${seed}
+
+hierarchy_mode: "manual"
+planning_horizon: 14
+
+tail_model: null              # unused: assembled = 10 = horizon -> tail = 0
+levels:
+  # top: the c1-1+c5-5 multi-gap checkpoint rolled at p_h 5 — same job as the
+  # flat baseline (10 blocks to the true goal), but in 2 chunks of 5
+  - name: coarse5
+    model: /DATA/aydt/stable-wm/models/20261004_fxc5-5fs5/checkpoints/weights_epoch_10.pt
+    p_h: 5
+    plan_blocks: 10
+    n_subgoals: 1
+    num_samples: 300
+    n_steps: 30
+    topk: 30
+    var_scale: 1.0
+  # bottom: 2 solvers, eval policy model (fxc1-1fs5) at p_h 1, subgoals from
+  # the top plan at spacing 5 — plan_blocks == spacing, exactly no bonus
+  - name: fine1
+    model: null
+    p_h: 1
+    plan_blocks: 4
+    n_subgoals: 2
+    num_samples: 300
+    n_steps: 30
+    topk: 30
+    var_scale: 1.0
+
+conditioning: "obs"           # required — the two levels use different models
+tail_mode: "cem"
+prediction_horizon: 1
+
+num_samples: 300
+n_steps: 30
+topk: 30
+var_scale: 1.0
+fine_num_samples: 128
+fine_n_steps: 10
+fine_topk: 16
+fine_var_scale: 1.0

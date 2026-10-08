@@ -14,6 +14,7 @@ from sklearn import preprocessing
 from torchvision.transforms import v2 as transforms
 import stable_worldmodel as swm
 
+
 def img_transform(cfg):
     transform = transforms.Compose(
         [
@@ -46,12 +47,42 @@ def get_dataset(cfg, dataset_name):
     )
     return dataset
 
+
 @hydra.main(version_base=None, config_path="./config/eval", config_name="pusht")
 def run(cfg: DictConfig):
     """Run evaluation of dinowm vs random policy."""
+
+    # -- planning geometry: target horizon (blocks), prediction stride p --
+    # The model's rollout chunks blocks internally (steps_per_chunk=p), so
+    # solver and policy stay in BLOCK units throughout. Requirement: the plan
+    # horizon in blocks must be divisible by p -> enlarge to the next multiple.
+    plan_cfg = OmegaConf.to_container(cfg.plan_config, resolve=True)
+    p = int(plan_cfg.pop("prediction_horizon", 1))
+    assert p >= 1, f"prediction_horizon must be >= 1, got {p}"
+
+    target_blocks = int(plan_cfg["horizon"])
+    n_latent = -(-target_blocks // p)  # ceil division
+    effective_blocks = n_latent * p
+
+    if effective_blocks != target_blocks:
+        print(
+            f"WARNING: horizon {target_blocks} blocks is not divisible by "
+            f"prediction_horizon {p} -> enlarged to {effective_blocks} blocks "
+            f"({n_latent} latent steps of {p} blocks)."
+        )
+    print(
+        f"Planning: target={target_blocks} blocks, prediction_horizon={p}, "
+        f"latent_steps={n_latent}, effective={effective_blocks} blocks "
+        f"({effective_blocks * plan_cfg['action_block']} env steps), "
+        f"receding={plan_cfg['receding_horizon']} blocks, "
+        f"warm_start={plan_cfg.get('warm_start', True)}"
+    )
+
     assert (
-        cfg.plan_config.horizon * cfg.plan_config.action_block <= cfg.eval.eval_budget
-    ), "Planning horizon must be smaller than or equal to eval_budget"
+        effective_blocks * plan_cfg["action_block"] <= cfg.eval.eval_budget
+    ), "Effective planning horizon must be smaller than or equal to eval_budget"
+
+    plan_cfg["horizon"] = effective_blocks
 
     # create world environment
     cfg.world.max_episode_steps = 2 * cfg.eval.eval_budget
@@ -87,14 +118,15 @@ def run(cfg: DictConfig):
 
     if policy != "random":
         model = swm.wm.utils.load_pretrained(
-    cfg.policy, extra_args={"steps_per_chunk": cfg.get("steps_per_chunk", 1)}
-)
-        model.steps_per_chunk = cfg.get("steps_per_chunk", 1)
+            cfg.policy, extra_args={"steps_per_chunk": p}
+        )
+        model.steps_per_chunk = p
         model = model.to("cuda")
         model = model.eval()
         model.requires_grad_(False)
         model.interpolate_pos_encoding = True
-        config = swm.PlanConfig(**cfg.plan_config)
+
+        config = swm.PlanConfig(**plan_cfg)
         solver = hydra.utils.instantiate(cfg.solver, model=model)
 
         # -- log CEM costs per replan (wrapper only, package untouched) --
@@ -118,17 +150,34 @@ def run(cfg: DictConfig):
     else:
         policy = swm.policy.RandomPolicy()
 
-    results_path = (
-        Path(swm.data.utils.get_cache_dir(), cfg.policy).parent
-        if cfg.policy != "random"
-        else Path(__file__).parent
-    )
+    # -- results go to <model_name>/results/<pt-stem>/<run-tag>/ --
+    if cfg.policy != "random":
+        policy_path = Path(cfg.policy)
+        if not policy_path.is_absolute():
+            policy_path = Path(swm.data.utils.get_cache_dir()) / policy_path
+        assert policy_path.suffix == ".pt", f"policy must be a .pt file, got: {cfg.policy}"
+        run_tag = (
+            f"p{p}"
+            f"_h{target_blocks}"
+            f"_rec{plan_cfg['receding_horizon']}"
+            f"_ab{plan_cfg['action_block']}"
+            f"_warm{int(plan_cfg.get('warm_start', True))}"
+            f"_go{cfg.eval.goal_offset_steps}"
+            f"_eb{cfg.eval.eval_budget}"
+            f"_n{cfg.eval.num_eval}"
+            f"_s{cfg.seed}"
+        )
+        results_path = (
+            policy_path.parent.parent / "results" / run_tag / policy_path.stem
+        )
+    else:
+        results_path = Path(__file__).parent / "results" / "random"
 
     # sample the episodes and the starting indices
     episode_len = get_episodes_length(dataset, ep_indices)
     max_start_idx = episode_len - cfg.eval.goal_offset_steps - 1
     max_start_idx_dict = {ep_id: max_start_idx[i] for i, ep_id in enumerate(ep_indices)}
-    # Map each dataset row’s episode_idx to its max_start_idx
+    # Map each dataset row's episode_idx to its max_start_idx
     col_name = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
     max_start_per_row = np.array(
         [max_start_idx_dict[ep_id] for ep_id in dataset.get_col_data(col_name)]
@@ -158,6 +207,7 @@ def run(cfg: DictConfig):
     world.set_policy(policy)
 
     results_path.mkdir(parents=True, exist_ok=True)
+    print(f"Results and videos will be saved to: {results_path}")
 
     start_time = time.time()
     metrics = world.evaluate(
@@ -201,7 +251,7 @@ def run(cfg: DictConfig):
     report = "\n".join(report_lines)
     print(report)
 
-    early = successes & np.isnan(cost_p2)   # done before t=25
+    early = successes & np.isnan(cost_p2)   # done before 2nd replan
     late = successes & ~np.isnan(cost_p2)
     fail = ~successes
 
@@ -210,6 +260,8 @@ def run(cfg: DictConfig):
         return f"mean={a.mean():.3f} median={np.median(a):.3f} (n={len(a)})" if len(a) else "n/a"
 
     summary = "\n".join([
+        f"prediction_horizon:          {p}",
+        f"effective horizon (blocks):  {effective_blocks}",
         f"success before 2nd replan: {early.sum()}",
         f"success after 2nd replan:  {late.sum()}",
         f"failures:                  {fail.sum()}",

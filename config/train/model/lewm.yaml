@@ -8,15 +8,15 @@ encoder:
   pretrained: false
   use_mask_token: false
 
+
 predictor:
   _target_: module.ARPredictor
   num_frames: ${history_size}
-  max_time: 500
   input_dim: ${embed_dim}
-  hidden_dim: 512
+  hidden_dim: ${embed_dim}
   output_dim: ${embed_dim}
-  depth: 15
-  heads: 8
+  depth: 6
+  heads: 16
   mlp_dim: 2048
   dim_head: 64
   dropout: 0.1
@@ -24,7 +24,7 @@ predictor:
 
 action_encoder:
   _target_: module.Embedder
-  input_dim: 10
+  input_dim: 2
   emb_dim: ${embed_dim}
 
 action_chunk_encoder:

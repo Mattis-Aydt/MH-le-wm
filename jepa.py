@@ -92,55 +92,49 @@ class JEPA(nn.Module):
         c = self.action_chunk_encoder(a, lengths=lengths)  # (N*C, 1, emb_dim)
         return c.view(N, T // chunk_len, -1)
 
-    def rollout(self, info, action_sequence, history_size: int = 3, steps_per_chunk: int = None):
-        """Rollout the model given an initial info dict and action sequence.
+    def latent_rollout(self, emb, action_sequence, history_size: int = 3,
+                       steps_per_chunk: int = None):
+        """Autoregressive rollout purely in latent space — no observations needed.
 
-        pixels: (B, 1, H, C, H, W) — H history frames as provided by the
-            policy (H may be smaller than history_size; the window grows)
-        action_sequence: (B, S, T, action_dim) — S CEM plan samples,
-            first H entries are history actions, rest are future actions.
+        emb: initial history latents, either
+            - (B, M, D): shared across all S samples, or
+            - (B, S, M, D): per-sample history latents.
+            M is the number of kept history frames, all spaced g apart
+            (matching the fixed-gap training regime). The caller is
+            responsible for that spacing — e.g. encode frames subsampled
+            as [j0, j0+g, ..., H-1], or any latents obtained otherwise
+            (predicted subgoals, imagined states, etc.).
+        action_sequence: (B, S, T, action_dim) — S plan samples. Actions
+            start at the OLDEST kept history frame (chunk j leaves latent j),
+            so the first M-1 length-g chunks are history actions and the
+            rest drive the future predictions. Requires T % g == 0 and
+            T // g >= M.
 
         steps_per_chunk (g): prediction jump per rollout step, in bundled
-            steps. g=1 recovers the gap=1 regime exactly; g=2 matches
-            models trained with fixed_gap=2.
+            steps. None -> 1 (base case). g=2 matches fixed_gap=2 models.
 
-        Mechanics (single code path for all g):
-        - j0 = (H-1) % g: index of the oldest history frame that sits at
-          spacing g from the current frame. History is subsampled to
-          [j0, j0+g, ..., H-1] so context spacing matches training.
-        - actions from index j0 on are encoded ONCE as length-g chunks,
-          chunk-aligned with the subsampled frames (chunk j leaves obs j).
-        - the loop only calls predict() autoregressively; window-relative
-          time ids advance by g per step -> horizon_embed(g).
-        - encode() is called ONCE for the history frames.
+        Returns predicted latents (B, S, M + (T//g - M) + 1, D): the kept
+        history latents followed by every autoregressive prediction.
         """
-        g = steps_per_chunk if steps_per_chunk is not None else self.steps_per_chunk
+        g = steps_per_chunk if steps_per_chunk is not None else 1
 
-        assert "pixels" in info, "pixels not in info_dict"
-        H = info["pixels"].size(2)  # number of history frames provided
         B, S, T = action_sequence.shape[:3]
-
-        j0 = (H - 1) % g  # oldest history frame index at spacing g from current
-        n_act = T - j0    # actions from j0 onward (chunk-aligned)
-        assert n_act % g == 0, (
-            f"(T - j0)={n_act} not divisible by steps_per_chunk={g} "
-            f"(H={H}, T={T}) — adjust plan horizon"
+        assert T % g == 0, (
+            f"T={T} not divisible by steps_per_chunk={g} — adjust plan horizon"
         )
-        C = n_act // g                    # total chunks (history + future)
-        M = (H - 1 - j0) // g + 1         # kept history frames
-        assert C >= M, f"not enough actions (C={C}) for history (M={M})"
+        C = T // g  # total chunks (history + future)
 
-        # ---- one-time encode of history frames, subsampled to spacing g ----
-        _init = {k: v[:, 0] for k, v in info.items() if torch.is_tensor(v)}
-        _init.pop("action", None)  # actions are encoded separately below
-        _init["pixels"] = _init["pixels"][:, j0::g]  # (B, M, ...)
-        _init = self.encode(_init)  # emb: (B, M, D)
-        emb = _init["emb"].unsqueeze(1).expand(B, S, -1, -1)
+        # broadcast a shared (B, M, D) latent over the S samples
+        if emb.dim() == 3:
+            emb = emb.unsqueeze(1).expand(B, S, -1, -1)
         emb = rearrange(emb, "b s ... -> (b s) ...").clone()  # (B*S, M, D)
 
-        # ---- one-time encode of ALL actions from j0 on, as length-g chunks ----
+        M = emb.size(1)  # kept history frames
+        assert C >= M, f"not enough actions (C={C}) for history (M={M})"
+
+        # ---- one-time encode of ALL actions, as length-g chunks ----
         act_all = rearrange(action_sequence, "b s ... -> (b s) ...")  # (B*S, T, adim)
-        act_chunks = self._encode_chunks(act_all[:, j0:], g)  # (B*S, C, D)
+        act_chunks = self._encode_chunks(act_all, g)  # (B*S, C, D)
 
         HS = history_size
         device = emb.device
@@ -169,15 +163,63 @@ class JEPA(nn.Module):
         emb = _predict_next(emb, act_chunks)
 
         # unflatten batch and sample dimensions
-        pred_rollout = rearrange(emb, "(b s) ... -> b s ...", b=B, s=S)
-        info["predicted_emb"] = pred_rollout
+        return rearrange(emb, "(b s) ... -> b s ...", b=B, s=S)
+
+    def rollout(self, info, action_sequence, history_size: int = 3, steps_per_chunk: int = None):
+        """Rollout the model given an initial info dict and action sequence.
+
+        pixels: (B, 1, H, C, H, W) — H history frames as provided by the
+            policy (H may be smaller than history_size; the window grows)
+        action_sequence: (B, S, T, action_dim) — S CEM plan samples,
+            first H entries are history actions, rest are future actions.
+
+        steps_per_chunk (g): prediction jump per rollout step, in bundled
+            steps. None -> 1: the classical base case, one chunk per
+            predict(). g=2 matches models trained with fixed_gap=2, etc.
+            Indivisible (T - j0) % g != 0 raises — no graceful fallback yet.
+
+        Mechanics (single code path for all g):
+        - j0 = (H-1) % g: index of the oldest history frame that sits at
+        spacing g from the current frame. History is subsampled to
+        [j0, j0+g, ..., H-1] so context spacing matches training.
+        - actions from index j0 on are chunk-aligned with the subsampled
+        frames (chunk j leaves obs j); the rest is delegated to
+        latent_rollout().
+        - encode() is called ONCE for the history frames.
+        """
+        g = steps_per_chunk if steps_per_chunk is not None else 1  # ← was: else self.steps_per_chunk
+
+        assert "pixels" in info, "pixels not in info_dict"
+        H = info["pixels"].size(2)  # number of history frames provided
+        T = action_sequence.size(2)
+
+        j0 = (H - 1) % g  # oldest history frame index at spacing g from current
+        n_act = T - j0    # actions from j0 onward (chunk-aligned)
+        assert n_act % g == 0, (
+            f"(T - j0)={n_act} not divisible by steps_per_chunk={g} "
+            f"(H={H}, T={T}) — adjust plan horizon"
+        )
+
+        # ---- one-time encode of history frames, subsampled to spacing g ----
+        _init = {k: v[:, 0] for k, v in info.items() if torch.is_tensor(v)}
+        _init.pop("action", None)  # actions are encoded in latent_rollout
+        _init["pixels"] = _init["pixels"][:, j0::g]  # (B, M, ...)
+        _init = self.encode(_init)  # emb: (B, M, D)
+
+        # ---- latent-space rollout from the encoded history ----
+        info["predicted_emb"] = self.latent_rollout(
+            _init["emb"],
+            action_sequence[:, :, j0:],
+            history_size=history_size,
+            steps_per_chunk=g,
+        )
 
         return info
 
     def criterion(self, info_dict: dict):
         pred_emb = info_dict["predicted_emb"]
         goal_emb = info_dict["goal_emb"]
-        goal_emb = goal_emb[..., -1:, :].expand_as(pred_emb)
+        goal_emb = goal_emb[..., -1:, :].unsqueeze(1).expand_as(pred_emb)
         cost = F.mse_loss(
             pred_emb[..., -1:, :],
             goal_emb[..., -1:, :].detach(),
@@ -185,26 +227,39 @@ class JEPA(nn.Module):
         ).sum(dim=tuple(range(2, pred_emb.ndim)))
         return cost
 
-    def get_cost(self, info_dict: dict, action_candidates: torch.Tensor):
-        assert "goal" in info_dict, "goal not in info_dict"
+    def get_cost(self, info_dict: dict, action_candidates: torch.Tensor,
+             steps_per_chunk: int = None, goal_emb: torch.Tensor = None):  # ← new kwargs
+        """Cost of action candidates w.r.t. the goal.
 
+        steps_per_chunk: rollout stride in bundled steps; None -> base case
+            g=1 (see rollout). Package solvers call this with 2 positional
+            args and always get the base case.
+        goal_emb: optional latent goal override of shape (B, 1, D) — same
+            layout as encode() output for a single-frame goal. When given,
+            skips goal encoding entirely (hierarchical subgoal planning).
+            Broadcast over candidates happens in criterion.
+        """
         device = next(self.parameters()).device
         for k in list(info_dict.keys()):
             if torch.is_tensor(info_dict[k]):
                 info_dict[k] = info_dict[k].to(device)
 
-        goal = {k: v[:, 0] for k, v in info_dict.items() if torch.is_tensor(v)}
-        goal["pixels"] = goal["goal"]
+        if goal_emb is None:                                                    # ←
+            assert "goal" in info_dict, "goal not in info_dict"
+            goal = {k: v[:, 0] for k, v in info_dict.items() if torch.is_tensor(v)}
+            goal["pixels"] = goal["goal"]
 
-        for k in info_dict:
-            if k.startswith("goal_"):
-                goal[k[len("goal_") :]] = goal.pop(k)
+            for k in info_dict:
+                if k.startswith("goal_"):
+                    goal[k[len("goal_") :]] = goal.pop(k)
 
-        goal.pop("action")
-        goal = self.encode(goal)
+            goal.pop("action")
+            goal = self.encode(goal)
+            info_dict["goal_emb"] = goal["emb"]
+        else:                                                                   # ←
+            info_dict["goal_emb"] = goal_emb.to(device)                         # ←
 
-        info_dict["goal_emb"] = goal["emb"]
-        info_dict = self.rollout(info_dict, action_candidates, steps_per_chunk=self.steps_per_chunk)
-
+        info_dict = self.rollout(info_dict, action_candidates,
+                                steps_per_chunk=steps_per_chunk)               # ← was self.steps_per_chunk
         cost = self.criterion(info_dict)
         return cost
