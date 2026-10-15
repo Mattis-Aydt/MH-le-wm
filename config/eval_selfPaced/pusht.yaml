@@ -1,0 +1,62 @@
+defaults:
+  - launcher: local
+  - solver: selfPaced
+  - _self_
+
+world:
+  env_name: swm/PushT-v1
+  num_envs: ${eval.num_eval}
+  max_episode_steps: ??? # set by eval_solverdriven to 2 * eval_budget
+
+dataset:
+  stats: ${eval.dataset_name}
+  keys_to_cache:
+    - action
+    - proprio
+    - state
+
+seed: 42
+
+# Same checkpoint as the other cells; solver levels with `model: null` inherit it.
+policy: /DATA/aydt/stable-wm/models/20260918_fxc1-1fs5/checkpoints/weights_epoch_8.pt
+
+# ---------------------------------------------------------------------------
+# SELFPACED EVAL — fixed 2-level hierarchy (coarse c5-5 + fine c1-1), explicit
+# phase schedule in the solver yaml. No planning horizon, no receding schedule
+# in the eval — the solver (SelfPacedHierarchicalSolver) owns the pacing:
+# every solve() returns `return_blocks` blocks, gets executed, replans from
+# the fresh observation. Which horizon/hierarchy each replan uses is spelled
+# out in config/eval_selfPaced/solver/selfPacedHier.yaml (schedule list) —
+# entered, not derived; inconsistent entries fail at startup.
+# Done = env termination (continuous success check), never a solver claim.
+# Same seed/num_eval as the 30%/14% cells -> identical episode set.
+# ---------------------------------------------------------------------------
+plan_config:
+  action_block: 5        # frameskip
+  # no horizon key: the SelfPaced solver reads only the budget.
+  # no prediction_horizon key: the eval model (c1-1) loads at its native
+  # stride 1; per-LEVEL strides are configured per layer as `p_h` in the
+  # solver yaml's schedule (each level's ckpt loads with steps_per_chunk=p_h).
+
+# evaluation from dataset (replay expert trajectories)
+eval:
+  sample_logging: true
+  num_eval: 100
+  goal_offset_steps: 150  # FRAMES (= 10 blocks — phase 0 planning_horizon)
+  eval_budget: 150       # FRAMES — the only limit the solver sees
+  img_size: 224
+  dataset_name: pusht_expert_train
+  callables:
+    # -- set state
+    - method: _set_state
+      args:
+        state:
+          value: state
+    # -- set goal state
+    - method: _set_goal_state
+      args:
+        goal_state:
+          value: goal_state
+
+output:
+  filename: pusht_results.txt

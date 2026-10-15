@@ -1,4 +1,4 @@
-_target_: hierarchicalSolver.HierarchicalSolver
+_target_: hierarchicalSolver.solver.HierarchicalSolver
 model: ???
 batch_size: 1
 device: "cuda"
@@ -15,9 +15,9 @@ levels:
     p_h: 5
     plan_blocks: 10
     n_subgoals: 1
-    num_samples: 5      # GD candidates — fine for the smoke test
+    num_samples: 100      # GD candidates — fine for the smoke test
     n_steps: 30         # gradient steps
-    var_scale: 1.0      # init noise on candidates 1..4
+    var_scale: 0      # init noise on candidates 1..4
   - name: fine1
     strategy: cem
     model: null

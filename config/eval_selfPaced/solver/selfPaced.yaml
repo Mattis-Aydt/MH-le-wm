@@ -1,0 +1,45 @@
+_target_: selfPacedHierarchicalSolver.SelfPacedHierarchicalSolver
+model: ???
+
+return_blocks: 5           # == fine plan_blocks: full low-level plan executed, then real feedback
+replan_levels: [true, true]
+warm_start_from_previous: false
+
+planning_horizon: 30       # assembled: 2 fine solvers x 7 blocks; goal sits at 10
+levels:
+  - name: coarse5
+    strategy: cem
+    model: /DATA/aydt/stable-wm/models/20261004_fxc5-5fs5/checkpoints/weights_epoch_10.pt
+    p_h: 5
+    plan_blocks: 30
+    n_subgoals: 1
+    num_samples: 300
+    n_steps: 30
+    topk: 30
+    var_scale: 1.0
+  - name: fine1
+    strategy: cem
+    model: null
+    p_h: 1
+    plan_blocks: 5         # 5 blocks to reach a subgoal 5 blocks away — the spare lives here
+    n_subgoals: 6
+    num_samples: 300
+    n_steps: 30
+    topk: 30
+    var_scale: 1.0
+
+batch_size: 1
+device: "cuda"
+seed: ${seed}
+hierarchy_mode: "manual"
+conditioning: "obs"
+tail_mode: "cem"
+
+num_samples: 300
+n_steps: 30
+topk: 30
+var_scale: 1.0
+fine_num_samples: 128
+fine_n_steps: 10
+fine_topk: 16
+fine_var_scale: 1.0
