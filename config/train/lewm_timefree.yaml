@@ -1,0 +1,73 @@
+defaults:
+  - _self_
+  - launcher: local
+  - data: pusht
+  - model: lewm_timefree
+
+output_model_name: fxc5-25fs1_timefree_HIE_IL
+subdir: ${hydra:job.id}
+
+num_workers: 6
+train_split: 0.9
+seed: 3072
+img_size: 224
+history_size: 3
+embed_dim: 192
+
+trainer:
+  max_epochs: 100
+  devices: auto
+  accelerator: gpu
+  precision: bf16
+  gradient_clip_val: 1.0
+
+loader:
+  batch_size: 100
+  num_workers: ${num_workers}
+  persistent_workers: True
+  prefetch_factor: 3
+  pin_memory: True
+
+optimizer:
+  type: AdamW
+  lr: 5e-5
+  weight_decay: 1e-3
+
+num_preds: 1
+
+loss:
+  sigreg:
+
+    weight: 0.09              # initial weight when adaptive control is enabled
+    mode: per_horizon_sum           # pooled | per_horizon_sum (sum, do not average)
+    adaptive:
+      enabled: false
+      target_end: null        # required raw SIGReg target when enabled
+      ramp_epochs: 10         # log-linear target points: epochs 0..9
+      gain: 0.5               # lambda_next = lambda * (epoch_mean/target)^gain
+      min_weight: 1.0e-6
+      max_weight: 10.0
+      eps: 1.0e-8             # log-space numerical floor
+                              # start = epoch-0 mean; keep tracking target_end afterward
+    kwargs:
+      knots: 17
+      num_proj: 1024
+  duration:
+    weight: 0.1
+  difficulty_reweighting:
+    enabled: false
+    shape: cauchy            # cauchy | gaussian
+    mix_weight: 1.0          # 0 = ordinary MSE; 1 = fully reweighted
+    tau: 1.0
+    ema_momentum: 0.99
+    normalize: true          # mean-one over the whole batch, never per gap
+    eps: 1.0e-8
+
+data:
+  fixed_gaps: [5, 10, 15, 20, 25]
+  buffer_size: 500
+
+wandb:
+  enabled: True
+  config:
+    project: variable-masked-horizon

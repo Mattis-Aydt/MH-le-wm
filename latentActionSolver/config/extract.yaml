@@ -1,0 +1,13 @@
+# Latent-cache extraction config (2026-10-21).
+# Paths are relative to $STABLEWM_HOME (= swm.data.utils.get_cache_dir()).
+# Plain run: CUDA_VISIBLE_DEVICES=0 python latentActionSolver/extract_action_latents.py
+
+ckpt: models/20261025_fxc5fs5_timefree/checkpoints/weights_epoch_10.pt
+data: null             # null -> $LOCAL_DATASET_DIR/pusht_expert_train.lance
+out: models/20261025_fxc5fs5_timefree/latentExtractions/extractions_epoch10.pt
+
+gaps: [5]  # this checkpoint is trained on gaps 1-5 (all trained gaps)
+max_chunks: null       # null = whole dataset; set e.g. 2000000 to cap
+frameskip: 5
+log_every: 500         # episodes between progress prints
+

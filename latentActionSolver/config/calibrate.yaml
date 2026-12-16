@@ -1,0 +1,24 @@
+# Stage-1 denoiser calibration config (2026-10-21).
+# Paths relative to $STABLEWM_HOME.
+# Plain run: CUDA_VISIBLE_DEVICES=0 python latentActionSolver/calibrate_denoiser.py
+
+# run folder printed at training start (= W&B run name); check with:
+#   ls $STABLEWM_HOME/denoisers/
+denoiser: models/20261025_fxc5fs5_timefree/denoisers/models/extractions_epoch10_1108_2149/last.pt   # <- fill timestamp
+latents:  models/20261025_fxc5fs5_timefree/latentExtractions/extractions_epoch10.pt
+out: models/20261025_fxc5fs5_timefree/denoisers/calibrations/  # <- fill timestamp
+
+# ladders centered on the cost-exactness spec (probe noise sweep 2026-10-21):
+# cost error <0.5% only below displacement ~0.4; +6% at 1.4; +58% at 4.2.
+# The CRITICAL cells are delta in [0.1, 2] x sigma in [0.005, 0.2] — the
+# denoiser's recovery residual there must be < ~0.3 latent units.
+deltas: [0.1, 0.25, 0.5, 1, 2, 4, 8, 16]
+sigmas: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 1.0]
+
+n_latents: 1024        # held-out latents per cell
+n_directions: 2        # perturbation draws per latent per cell
+nn_ref_size: 16384
+
+val_fraction: 0.01     # must match denoiser.yaml data.val_fraction
+split_seed: 0          # must match denoiser.yaml data.seed
+seed: 0

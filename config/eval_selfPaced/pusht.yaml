@@ -1,6 +1,6 @@
 defaults:
   - launcher: local
-  - solver: selfPaced
+  - solver: latentHierarchical
   - _self_
 
 world:
@@ -18,8 +18,7 @@ dataset:
 seed: 42
 
 # Same checkpoint as the other cells; solver levels with `model: null` inherit it.
-policy: /DATA/aydt/stable-wm/models/20260918_fxc1-1fs5/checkpoints/weights_epoch_8.pt
-
+policy: /DATA/aydt/stable-wm/models/20261017_fxc1-5fs5_timefree/checkpoints/weights_epoch_3.pt
 # ---------------------------------------------------------------------------
 # SELFPACED EVAL — fixed 2-level hierarchy (coarse c5-5 + fine c1-1), explicit
 # phase schedule in the solver yaml. No planning horizon, no receding schedule
@@ -37,13 +36,13 @@ plan_config:
   # no prediction_horizon key: the eval model (c1-1) loads at its native
   # stride 1; per-LEVEL strides are configured per layer as `p_h` in the
   # solver yaml's schedule (each level's ckpt loads with steps_per_chunk=p_h).
-
+  horizon: 10
 # evaluation from dataset (replay expert trajectories)
 eval:
   sample_logging: true
-  num_eval: 100
-  goal_offset_steps: 150  # FRAMES (= 10 blocks — phase 0 planning_horizon)
-  eval_budget: 150       # FRAMES — the only limit the solver sees
+  num_eval: 2
+  goal_offset_steps: 100  # FRAMES (= 10 blocks — phase 0 planning_horizon)
+  eval_budget: 500       # FRAMES — the only limit the solver sees
   img_size: 224
   dataset_name: pusht_expert_train
   callables:

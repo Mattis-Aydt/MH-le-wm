@@ -5,7 +5,7 @@ device: "cuda"
 seed: ${seed}
 
 hierarchy_mode: "manual"
-planning_horizon: 14
+planning_horizon: 5
 
 tail_model: null              # unused: assembled = 10 = horizon -> tail = 0
 levels:

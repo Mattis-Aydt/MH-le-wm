@@ -1,6 +1,6 @@
 defaults:
   - launcher: local
-  - solver: adam
+  - solver: myCEMSolver
   - _self_
 
 world:
@@ -16,19 +16,20 @@ dataset:
     - state
 
 seed: 42
-policy: /DATA/aydt/stable-wm/models/20260918_fxc1-1fs5/checkpoints/weights_epoch_8.pt # ckpt name or random
+policy: null # ckpt name or random
 
 plan_config:
-  horizon: 10              # target lookahead, in action blocks
-  receding_horizon: 10     # blocks actually executed per replan
-  action_block: 5         # frameskip
+  horizon: 25             # target lookahead, in action blocks
+  receding_horizon: 25     # blocks actually executed per replan
+  action_block: 1         # frameskip
   warm_start: false       # reuse unexecuted tail to seed the next CEM mean
+  prediction_horizon: 5   # add this line
 
 # evaluation from dataset (replay expert trajectories)
 eval:
-  num_eval: 10
-  goal_offset_steps: 50
-  eval_budget: 100
+  num_eval: 50
+  goal_offset_steps: 25
+  eval_budget: 50
   img_size: 224
   dataset_name: pusht_expert_train
   callables:

@@ -21,7 +21,7 @@ dataset:
     - action
 
 seed: 42
-policy: random # ckpt name or random
+policy: /DATA/aydt/stable-wm/models/20261107_fxc1,5fs5-timefree-ogb/checkpoints/weights_epoch_5.pt # ckpt name or random
 
 plan_config:
   horizon: 5
@@ -30,11 +30,11 @@ plan_config:
 
 # evaluation from dataset (replay expert trajectories)
 eval:
-  num_eval: 50
+  num_eval: 100
   goal_offset_steps: 25
   eval_budget: 50
   img_size: 224
-  dataset_name: ogbench/cube_single_expert
+  dataset_name: cube_single_expert
   callables:
     # -- set state
     - method: set_state

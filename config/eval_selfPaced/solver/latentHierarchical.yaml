@@ -1,0 +1,70 @@
+# LatentHierarchicalSolver — persistent latent-subgoal hierarchy.
+# Coarse plan: once per env/episode. Long first segments: lazy cached refinement.
+# Every solve: fresh real observation -> next saved subgoal -> ONE action block.
+# Requires a TIME-FREE checkpoint trained with use_duration_head: true.
+_target_: latentActionSolver.latentHierarchicalSolver.LatentHierarchicalSolver
+
+# --- mandatory, same checkpoint for denoiser + extraction cache ---
+denoiser_ckpt: models/20261017_fxc1-5fs5_timefree/denoisers/models/extractions_epoch3_1021_1544/last.pt
+cache_pt: models/20261017_fxc1-5fs5_timefree/latentExtractions/extractions_epoch3.pt
+plan_blocks: 3            # coarse latent count; NOT the executed block count
+
+# --- coarse latent optimization: matches the current latentGD arm ---
+num_samples: 10
+var_scale: 1.0
+n_cycles: 300             # 300 x (1 GD + 1 denoise) = 300 GD steps
+gd_steps_per_cycle: 1
+denoise_steps_per_cycle: 1
+lr_start: 0.1
+lr_end: null
+lr_schedule: constant
+grad_clip: null
+step_clamp: 0.4
+gd_microbatch: null       # reserved; current hierarchical arm uses full batches
+sigma_mult: 1.0
+sigma_decay: 1.0
+calib_divisor: 13.9         # matches the selected latentGD configuration
+sigma_mult_start: null
+sigma_ramp: constant
+final_denoise_steps: 0    # reserved; normal per-cycle projections are active
+init_mode: cache_sample   # zeros_encoded | noise | cache_sample
+init_noise_std: 1.0
+
+hierarchy:
+  max_depth: 2
+  refine_blocks: 5        # configurable child count per refined parent segment
+  num_samples: 10
+  n_cycles: 300           # same optimization structure as the coarse/flat arm
+  gd_steps_per_cycle: 1
+  denoise_steps_per_cycle: 1
+  duration_ce_weight: 1.0 # child plans only: additional CE(duration_logits(z), class 1)
+  duration_confidence: 0.0 # 0 = argmax enough; e.g. 0.5 requires p(d=1) >= .5
+  refine_g1_init: true    # initialize child candidates from duration-1 cache rows
+
+# Local polish targets the next saved subgoal, not the final task goal.
+# Duration-1 leaves polish one 10D PushT block. At max depth a long fallback
+# polishes its full decoded chunk but still returns only the first block.
+polish:
+  enable: true
+  solver: adam
+  n_steps: 30
+  num_samples: 4
+  var_scale: 0.05
+  lr: 0.03
+  topk: 8
+  grad_clip: null
+
+# Same differentiable pre-snap duration objective as latentGD. Root cost:
+# goal_weight * terminal_MSE + time_penalty * sum(E[chunk duration]).
+# Child cost additionally includes hierarchy.duration_ce_weight * CE(duration=1).
+time_penalty: 5.0
+
+diagnostics:
+  # Aggregate + every-candidate GD/final rows; no additional diagnostic rollouts.
+  # Detailed logs drive graphs/env_N and recursive parent_Zi-parent_Zj folders.
+  log_every: 1            # increase to reduce CSV size and logging overhead
+  nn_every: 10            # expensive full-cache NN metric every N cycles/steps
+
+seed: ${seed}
+history_size: 3
+device: cuda

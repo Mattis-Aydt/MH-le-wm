@@ -1,0 +1,50 @@
+_target_: latentActionSolver.latentGDSolver.LatentGDSolver
+
+# --- mandatory, fill per run ---
+denoiser_ckpt: models/20261017_fxc1-5fs5_timefree/denoisers/models/extractions_epoch3_1021_1544/last.pt    #models/20261023_fxc1fs5_timefree/denoisers/models/extractions_epoch8_1023_2252/last.pt      #models/20261025_fxc5fs5_timefree/denoisers/models/extractions_epoch10_1108_2149/last.pt
+cache_pt: models/20261017_fxc1-5fs5_timefree/latentExtractions/extractions_epoch3.pt   #models/20261023_fxc1fs5_timefree/latentExtractions/extractions_epoch8.pt   #models/20261025_fxc5fs5_timefree/latentExtractions/extractions_epoch10.pt             # extract cache (z/actions/lengths) for the SAME ckpt
+plan_blocks: 5     # 5 base      # rollout length = number of action latents
+
+# --- population (baseline: num_samples 100) ---
+num_samples: 10  #10 base
+var_scale: 1.0
+
+# --- cycle structure: 10 x (1 GD + 1 denoise) = 10 GD steps total ---
+n_cycles: 300   # 150 base 
+gd_steps_per_cycle: 1
+denoise_steps_per_cycle: 1
+
+# --- GD (baseline: lr 0.1) ---
+lr_start: 0.1
+lr_end: null              # constant
+lr_schedule: constant
+grad_clip: null
+step_clamp: 0.4           # r* rule: per-chunk ||dz|| cap per GD step
+
+# --- denoising: sigma = sigma_mult * ||dz_flip|| / 13.9 ---
+sigma_mult: 1
+sigma_decay: 1.0          # inert with 1 denoise/cycle
+calib_divisor: 10
+
+# --- init ---
+init_mode: cache_sample 
+init_noise_std: 1.0       # only used for init_mode: noise
+
+# --- execution ---
+execute: nn_decode
+
+seed: ${seed}
+history_size: 3           # in-rollout growing window, matches baseline
+device: cuda
+
+polish:
+  enable: true
+  solver: adam        # or cem
+  n_steps: 30
+  num_samples: 4
+  var_scale: 0.05     # small: local repair only, warm-started at the snap
+  lr: 0.03
+  topk: 8             # cem only
+  grad_clip: null
+
+time_penalty: 0

@@ -1,0 +1,54 @@
+# Action-latent denoiser training config (2026-10-21, c1-to-5 epoch-3 run).
+# Paths relative to $STABLEWM_HOME.
+# Plain run: CUDA_VISIBLE_DEVICES=0 python latentActionSolver/train_action_denoiser.py
+
+data:
+  latents: models/20261025_fxc5fs5_timefree/latentExtractions/extractions_epoch10.pt
+  val_fraction: 0.01      # held-out latents for val metrics
+  val_max: 8192           # cap on val set size
+  nn_ref_size: 16384      # random subset of cache used as NN reference
+  seed: 0
+
+model:
+  latent_dim: 192
+  hidden_dim: 1024
+  depth: 3                # number of ResBlocks
+  t_emb_dim: 128
+  dropout: 0.0
+  precondition: true      # EDM-style c_in scaling of network input
+  sigma_data: null        # null -> mean ||z|| of the cache (printed at start)
+  sigma_min: 0.002        # absolute latent units; keep well below nn_dist_mean
+  sigma_max: null         # null -> 80 * sigma_data (covers pure-noise sampling)
+
+noise:
+  # training-time sigma sampling, per-dimension units. Cost-fidelity spec
+  # (probe noise sweep 2026-10-21): cost exact to <0.5% only below
+  # displacement ~0.4 (sigma ~0.03); +6% at 1.4; +58% at 4.2. The denoiser
+  # must excel at SMALL sigmas (0.01-0.1) — that's where inference operates.
+  sampling: lognormal
+  lognormal_mean: -1.6    # median sigma ~0.2/dim; ~95% mass in 0.02-2.0
+  lognormal_std: 1.0
+
+optim:
+  lr: 0.001
+  weight_decay: 0.0
+  betas: [0.9, 0.999]
+  batch_size: 4096        # ~1M latents -> ~250 batches/epoch
+  steps: 60000            # ~240 epochs; tiny model, converges well before this
+  warmup_steps: 1000
+  grad_clip: 1.0
+  ema_decay: 0.999        # EMA weights are what inference loads
+
+val:
+  every: 10000             # train steps between validations
+  sigmas: [0.01, 0.05, 0.1, 0.5, 1.0, 5.0]   # eps-MSE + NN-distance per sigma
+  n_val_batch: 1024
+
+logging:
+  wandb: true
+  project: lewm-action-denoiser
+  entity: null
+  run_name: null          # null -> auto: extractions_epoch3_MMDD_HHMM
+  log_every: 100
+  ckpt_every: 6000        # also saves last.pt every val
+  out_dir: models/20261025_fxc5fs5_timefree/denoisers/models/

@@ -79,6 +79,10 @@ class VariableHorizonDataset(IterableDataset):
         self.episode_lengths = ends - starts
         self.num_episodes = len(starts)
 
+        # Raw action dim inferred from the data (2 for PushT, 5 for cube, ...).
+        probe = ds.take([0], columns=["action"])
+        self.action_dim = int(np.stack(probe["action"].to_numpy()).shape[-1])
+
     def _load_episode(self, episode_idx):
         """Single sequential read of one full episode. Returns RAW actions."""
         ds = self._get_ds()
@@ -88,7 +92,7 @@ class VariableHorizonDataset(IterableDataset):
         scanner = ds.scanner(offset=start, limit=length)
         table = scanner.to_table()
 
-        raw_actions = np.stack(table["action"].to_numpy())  # (T_raw, 2)
+        raw_actions = np.stack(table["action"].to_numpy())  # (T_raw, action_dim)
         pixels = table["pixels"].to_numpy()
         proprio = np.stack(table["proprio"].to_numpy()) if "proprio" in table.column_names else None
         state = np.stack(table["state"].to_numpy()) if "state" in table.column_names else None
@@ -104,13 +108,13 @@ class VariableHorizonDataset(IterableDataset):
             data = np.stack(table[col].to_numpy())
             if col == "action":
                 n = len(data) // self.frameskip
-                data = data[:n * self.frameskip].reshape(n, self.frameskip * 2)
+                data = data[:n * self.frameskip].reshape(n, self.frameskip * self.action_dim)
             self._col_cache[col] = data
         return self._col_cache[col]
 
     def get_dim(self, col):
         if col == "action":
-            return self.frameskip * 2
+            return self.frameskip * self.action_dim
         elif col == "proprio":
             return 4
         elif col == "state":
@@ -161,10 +165,10 @@ class VariableHorizonDataset(IterableDataset):
 
         # raw actions spanning the whole window, bundled relative to phase:
         # raw_obs_ids[-1] - raw_obs_ids[0] = span * frameskip, divisible by frameskip
-        flat = raw_actions[raw_obs_ids[0]:raw_obs_ids[-1]]  # (span*frameskip, 2)
+        flat = raw_actions[raw_obs_ids[0]:raw_obs_ids[-1]]  # (span*frameskip, action_dim)
         all_bundled = torch.from_numpy(
-            flat.reshape(-1, self.frameskip * 2)
-        ).float()  # (span, frameskip*2)
+            flat.reshape(-1, self.frameskip * self.action_dim)
+        ).float()  # (span, frameskip*action_dim)
 
         sample = {
             "pixels": obs_pixels,

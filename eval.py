@@ -134,7 +134,12 @@ def run(cfg: DictConfig):
 
         def _logged_solve(info_dict, init_action=None):
             out = _orig_solve(info_dict, init_action=init_action)
-            key = info_dict.get("goal_proprio", info_dict.get("goal_state"))
+            key = info_dict.get(
+                "goal_proprio",
+                info_dict.get("goal_state", info_dict.get("goal_observation")),
+            )
+            if key is None:
+                return out   # no state goal key at all -> skip cost logging
             if torch.is_tensor(key):
                 key = key.detach().cpu().numpy()
             key = np.asarray(key, dtype=np.float64).reshape(len(key), -1)

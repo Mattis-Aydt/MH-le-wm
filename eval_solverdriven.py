@@ -111,7 +111,8 @@ class SolverDrivenPolicy(swm.policy.BasePolicy):
     """
 
     def __init__(self, solver, config: SolverDrivenConfig,
-                 process=None, transform=None, sample_logger=None, **kwargs):
+                 process=None, transform=None, sample_logger=None,
+                 dense_obs=False, **kwargs):
         super().__init__(**kwargs)
         self.type = "solver_driven"
         self.cfg = config
@@ -119,6 +120,7 @@ class SolverDrivenPolicy(swm.policy.BasePolicy):
         self.process = process or {}
         self.transform = transform or {}
         self.sample_logger = sample_logger  # SampleLogger | None (per-sample CSVs)
+        self.dense_obs = dense_obs   # encode obs at block boundaries + arrivals
         self._buffers = None      # per-env deque of env-frame actions (normalized)
         self._done = None         # per-env bool: solver claimed goal reached
         self._last = None         # per-env last executed action (hold for done envs)
@@ -126,6 +128,21 @@ class SolverDrivenPolicy(swm.policy.BasePolicy):
         self._t = None            # per-env executed-frame counter (logging)
         self._dead_logged = None  # per-env: terminal row already logged
         self._goal_logged = None  # per-env: goal state already logged
+
+    def _dense_levels(self):
+        """(level, tag, model) triples for dense obs encodes — the hierarchy's
+        per-level models if present, else the solver's single model."""
+        inner = getattr(self.solver, "_inner", None)
+        if inner is not None and hasattr(inner, "level_models"):
+            names = getattr(inner, "names", None) or [
+                f"L{d}" for d in range(inner.n_levels)
+            ]
+            return [
+                (d, f"L{d}:{names[d]}", inner.level_models[d])
+                for d in range(inner.n_levels)
+            ]
+        model = getattr(self.solver, "model", None)
+        return [(0, "L0:model", model)] if model is not None else []
 
     def set_env(self, env):
         self.env = env
@@ -152,11 +169,16 @@ class SolverDrivenPolicy(swm.policy.BasePolicy):
 
         needs_flush = info_dict.pop("_needs_flush", None)
         if needs_flush is not None:  # episodic mode only; dataset eval is 'wait'
-            for i in range(n_envs):
-                if needs_flush[i]:
-                    self._buffers[i].clear()
-                    self._done[i] = False
-                    self._last[i] = None
+            reset_idx = [i for i in range(n_envs) if needs_flush[i]]
+            for i in reset_idx:
+                self._buffers[i].clear()
+                self._done[i] = False
+                self._last[i] = None
+            # Optional solver hook for persistent per-episode state. Existing
+            # solvers do not implement it and keep their previous behavior.
+            reset = getattr(self.solver, "reset", None)
+            if reset_idx and callable(reset):
+                reset(reset_idx)
 
         terminated = info_dict.get("terminated")
         dead = (
@@ -239,6 +261,55 @@ class SolverDrivenPolicy(swm.policy.BasePolicy):
         # terminal observation is logged once (with NaN action — nothing was
         # executed after termination), then the env stops logging.
         if self.sample_logger is not None:
+            newly_dead = [
+                i for i in range(n_envs) if dead[i] and not self._dead_logged[i]
+            ]
+
+            # -- dense real-trajectory latent encodes (opt-in) --
+            # Uses PRE-increment self._t (== frames executed so far == the
+            # frame index of the current obs). Block boundaries (integer
+            # t_block) for alive envs that did NOT just replan (a replan
+            # already encodes that same obs), plus terminal arrivals
+            # (kind='term', float t_block — the ONE final observation the
+            # policy ever sees; the post-last-frame obs of budget-exhausted
+            # envs is never visible here).
+            if self.dense_obs:
+                from sampleLogger import capture_obs_encodes
+
+                levels = self._dense_levels()
+                ab = self.cfg.action_block
+
+                def _slice(idx):
+                    out = {}
+                    for k_, v in info_dict.items():
+                        if torch.is_tensor(v):
+                            out[k_] = v[torch.as_tensor(idx, dtype=torch.long)]
+                        elif isinstance(v, np.ndarray):
+                            out[k_] = v[idx]
+                        elif isinstance(v, list):
+                            out[k_] = [v[i] for i in idx]
+                        else:
+                            out[k_] = v
+                    return out
+
+                if newly_dead:
+                    t_term = float(self._t[newly_dead[0]]) / ab
+                    capture_obs_encodes(
+                        self.sample_logger, levels, _slice(newly_dead),
+                        newly_dead, t_block=t_term, kind="term",
+                    )
+                boundary = [
+                    i for i in range(n_envs)
+                    if not dead[i] and i not in replan_idx
+                    and self._t[i] > 0 and self._t[i] % ab == 0
+                ]
+                if boundary:
+                    capture_obs_encodes(
+                        self.sample_logger, levels, _slice(boundary),
+                        boundary, t_block=int(self._t[boundary[0]]) // ab,
+                        kind="obs",
+                    )
+
             states = info_dict.get("state")
             proprios = info_dict.get("proprio")
             goal_states = info_dict.get("goal_state")
@@ -394,7 +465,8 @@ def run(cfg: DictConfig):
         solver.solve = _logged_solve
 
         policy_obj = SolverDrivenPolicy(
-            solver=solver, config=config, process=process, transform=transform
+            solver=solver, config=config, process=process, transform=transform,
+            dense_obs=bool(cfg.eval.get("sample_log_dense_obs", False)),
         )
 
     else:
